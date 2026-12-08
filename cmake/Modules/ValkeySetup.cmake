@@ -363,6 +363,36 @@ include_directories("${VALKEY_GENERATED_DIR}")
 file(WRITE "${VALKEY_GENERATED_DIR}/version.h.in" "#include \"${CMAKE_SOURCE_DIR}/src/version.h\"\n")
 configure_file("${VALKEY_GENERATED_DIR}/version.h.in" "${VALKEY_GENERATED_DIR}/version.h" COPYONLY)
 
+# commands.c and cli_commands.c include "commands.def" from their own folder, so
+# compile copies next to the generated one. #line keeps errors pointing at src/.
+function (valkey_use_generated_command_sources)
+    foreach (_name commands.c cli_commands.c)
+        set(_src "${CMAKE_SOURCE_DIR}/src/${_name}")
+        set(_dst "${VALKEY_GENERATED_DIR}/${_name}")
+        file(READ "${_src}" _contents)
+        # Point other includes at src/; .def includes stay relative.
+        string(REGEX REPLACE "#include \"([^\"/]+\\.h)\"" "#include \"${CMAKE_SOURCE_DIR}/src/\\1\"" _contents
+                             "${_contents}")
+        # configure_file only touches the copy when it changes.
+        file(WRITE "${_dst}.in" "#line 1 \"${_src}\"\n${_contents}")
+        configure_file("${_dst}.in" "${_dst}" COPYONLY)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_src}")
+    endforeach ()
+
+    foreach (_list VALKEY_SERVER_SRCS VALKEY_CLI_SRCS)
+        set(_out "")
+        foreach (_file ${${_list}})
+            if (_file STREQUAL "${CMAKE_SOURCE_DIR}/src/commands.c")
+                set(_file "${VALKEY_GENERATED_DIR}/commands.c")
+            elseif (_file STREQUAL "${CMAKE_SOURCE_DIR}/src/cli_commands.c")
+                set(_file "${VALKEY_GENERATED_DIR}/cli_commands.c")
+            endif ()
+            list(APPEND _out "${_file}")
+        endforeach ()
+        set(${_list} "${_out}" PARENT_SCOPE)
+    endforeach ()
+endfunction ()
+
 find_program(PYTHON_EXE python3)
 if (PYTHON_EXE)
     # Python based code generation
@@ -371,9 +401,9 @@ if (PYTHON_EXE)
     message(STATUS "Adding target generate_commands_def")
     file(GLOB COMMAND_FILES_JSON "${CMAKE_SOURCE_DIR}/src/commands/*.json")
     add_custom_command(
-        OUTPUT ${CMAKE_BINARY_DIR}/commands_def_generated
+        OUTPUT ${CMAKE_BINARY_DIR}/commands_def_generated ${VALKEY_GENERATED_DIR}/commands.def
         DEPENDS ${COMMAND_FILES_JSON}
-        COMMAND ${PYTHON_EXE} ${CMAKE_SOURCE_DIR}/utils/generate-command-code.py
+        COMMAND ${PYTHON_EXE} ${CMAKE_SOURCE_DIR}/utils/generate-command-code.py --output-dir ${VALKEY_GENERATED_DIR}
         COMMAND touch ${CMAKE_BINARY_DIR}/commands_def_generated
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/src")
     add_custom_target(generate_commands_def DEPENDS ${CMAKE_BINARY_DIR}/commands_def_generated)
@@ -409,6 +439,10 @@ add_custom_target(
 # All our source files are defined in SourceFiles.cmake file
 # ----------------------------------------------------------
 include(SourceFiles)
+# Without python3 commands.def is not generated, so keep the checked-in one.
+if (PYTHON_EXE)
+    valkey_use_generated_command_sources()
+endif ()
 
 # Clear the below variables from the cache
 unset(CMAKE_C_FLAGS CACHE)
